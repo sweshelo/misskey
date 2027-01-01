@@ -5,29 +5,53 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 <template>
 <img
-	v-if="errored && fallbackToImage" :class="[$style.root, { [$style.normal]: normal, [$style.noStyle]: noStyle }]"
-	src="/client-assets/dummy.png" :title="alt"
+	v-if="shouldMute"
+	:class="[$style.root, { [$style.normal]: normal, [$style.noStyle]: noStyle }]"
+	src="/client-assets/unknown.png"
+	:title="alt"
+	draggable="false"
+	style="-webkit-user-drag: none;"
+	@click="onClick"
+/>
+<img
+	v-else-if="errored && fallbackToImage"
+	:class="[$style.root, { [$style.normal]: normal, [$style.noStyle]: noStyle }]"
+	src="/client-assets/dummy.png"
+	:title="alt"
+	draggable="false"
+	style="-webkit-user-drag: none;"
 />
 <span v-else-if="errored">:{{ customEmojiName }}:</span>
 <img
-	v-else :class="[$style.root, { [$style.normal]: normal, [$style.noStyle]: noStyle }]" :src="url" :alt="alt"
-	:title="alt" decoding="async" @error="errored = true" @load="errored = false" @click="onClick"
+	v-else
+	:class="[$style.root, { [$style.normal]: normal, [$style.noStyle]: noStyle }]"
+	:src="url"
+	:alt="alt"
+	:title="alt"
+	decoding="async"
+	draggable="false"
+	@error="errored = true"
+	@load="errored = false"
+	@click="onClick"
 />
 </template>
 
 <script lang="ts" setup>
-import { computed, defineAsyncComponent, inject, ref } from 'vue';
+import { computed, defineAsyncComponent, inject, ref, watch } from 'vue';
+import { normalizeCustomEmojiName, isLocalCustomEmojiName, getCustomEmojiImagePath, isCustomEmojiImagePath } from '@@/js/emoji-name.js';
 import type { MenuItem } from '@/types/menu.js';
-import { getProxiedImageUrl, getStaticImageUrl } from '@/scripts/media-proxy.js';
-import { defaultStore } from '@/store.js';
-import { customEmojisMap } from '@/custom-emojis.js';
+import { getProxiedImageUrl, getStaticImageUrl } from '@/utility/media-proxy.js';
+import { customEmojisMap, fetchCustomEmojis } from '@/custom-emojis.js';
 import * as os from '@/os.js';
-import { misskeyApi, misskeyApiGet } from '@/scripts/misskey-api.js';
-import { copyToClipboard } from '@/scripts/copy-to-clipboard.js';
-import * as sound from '@/scripts/sound.js';
+import { misskeyApi, misskeyApiGet } from '@/utility/misskey-api.js';
+import { copyToClipboard } from '@/utility/copy-to-clipboard.js';
 import { i18n } from '@/i18n.js';
 import MkCustomEmojiDetailedDialog from '@/components/MkCustomEmojiDetailedDialog.vue';
-import { $i } from '@/account.js';
+import { $i } from '@/i.js';
+import { prefer } from '@/preferences.js';
+import { DI } from '@/di.js';
+import { makeEmojiMuteKey, mute as muteEmoji, unmute as unmuteEmoji, checkMuted as checkEmojiMuted } from '@/utility/emoji-mute';
+import { addToEmojiPalette } from '@/utility/emoji-palette.js';
 
 const props = defineProps<{
 	name: string;
@@ -38,14 +62,17 @@ const props = defineProps<{
 	useOriginalSize?: boolean;
 	menu?: boolean;
 	menuReaction?: boolean;
-	menuImport?: boolean;
 	fallbackToImage?: boolean;
+	ignoreMuted?: boolean;
 }>();
 
-const react = inject<((name: string) => void) | null>('react', null);
+const react = inject(DI.mfmEmojiReactCallback, null);
 
-const customEmojiName = computed(() => (props.name[0] === ':' ? props.name.substring(1, props.name.length - 1) : props.name).replace('@.', ''));
-const isLocal = computed(() => !props.host && (customEmojiName.value.endsWith('@.') || !customEmojiName.value.includes('@')));
+const customEmojiName = computed(() => normalizeCustomEmojiName(props.name));
+const isLocal = computed(() => isLocalCustomEmojiName(customEmojiName.value, props.host));
+const emojiCodeToMute = computed(() => makeEmojiMuteKey(props));
+const isMuted = checkEmojiMuted(emojiCodeToMute);
+const shouldMute = computed(() => !props.ignoreMuted && isMuted.value);
 
 const rawUrl = computed(() => {
 	if (props.url) {
@@ -54,14 +81,14 @@ const rawUrl = computed(() => {
 	if (isLocal.value) {
 		return customEmojisMap.get(customEmojiName.value)?.url ?? null;
 	}
-	return props.host ? `/emoji/${customEmojiName.value}@${props.host}.webp` : `/emoji/${customEmojiName.value}.webp`;
+	return getCustomEmojiImagePath(customEmojiName.value, props.host);
 });
 
 const url = computed(() => {
 	if (rawUrl.value == null) return undefined;
 
 	const proxied =
-		(rawUrl.value.startsWith('/emoji/') || (props.useOriginalSize && isLocal.value))
+		(isCustomEmojiImagePath(rawUrl.value) || (props.useOriginalSize && isLocal.value))
 			? rawUrl.value
 			: getProxiedImageUrl(
 				rawUrl.value,
@@ -69,7 +96,7 @@ const url = computed(() => {
 				false,
 				true,
 			);
-	return defaultStore.reactiveState.disableShowingAnimatedImages.value
+	return prefer.s.disableShowingAnimatedImages
 		? getStaticImageUrl(proxied)
 		: proxied;
 });
@@ -77,78 +104,62 @@ const url = computed(() => {
 const alt = computed(() => `:${customEmojiName.value}:`);
 const errored = ref(url.value == null);
 
-const importEmoji = async (emojiName) => {
-	// 同名の絵文字が存在しないかチェック
-	const localCheckResponse = Object.values(await misskeyApi('admin/emoji/list', {
-		query: emojiName,
-	})).find((_emoji) => _emoji.name === emojiName);
+// url が差し替わったときに前の絵文字の読み込み失敗状態を引きずらないようにする
+// (errored が立っている間は <img> 自体が描画されないので load イベントでは復帰できない)
+watch(url, (v) => {
+	errored.value = v == null;
+});
 
-	// 存在しない場合 インポート
-	if (!localCheckResponse) {
-		const emoji = (await misskeyApi('admin/emoji/list-remote', {
-			query: emojiName,
-			host: props.host,
-		})).find((_emoji) => _emoji.name === emojiName);
-		if (emoji) {
-			await os.apiWithDialog('admin/emoji/copy', {
-				emojiId: emoji.id,
-			});
-		}
-	} else {
-		os.alert({
-			title: i18n.ts.error,
-			text: i18n.ts.emojiAlreadyExists,
-		});
-	}
-};
-
-function onClick(ev: MouseEvent) {
+function onClick(ev: PointerEvent) {
 	if (props.menu) {
 		const menuItems: MenuItem[] = [];
 
 		menuItems.push({
 			type: 'label',
 			text: `:${props.name}:`,
-		}, {
-			text: i18n.ts.copy,
-			icon: 'ti ti-copy',
-			action: () => {
-				copyToClipboard(`:${props.name}:`);
-				os.success();
-			},
 		});
 
-		if (props.menuImport && react) {
+		if (isLocal.value) {
 			menuItems.push({
-				text: i18n.ts.import,
-				icon: 'ti ti-download',
+				text: i18n.ts.copy,
+				icon: 'ti ti-copy',
 				action: () => {
-					importEmoji(props.name);
-				},
-			}, {
-				text: i18n.ts.doReaction,
-				icon: 'ti ti-plus',
-				action: () => {
-					importEmoji(props.name).then(() => {
-						// リアクション
-						react(`:${props.name}:`);
-						sound.playMisskeySfx('reaction');
-					});
+					copyToClipboard(`:${props.name}:`);
 				},
 			});
 		}
 
-		if (props.menuReaction && react) {
+		if (!isLocal.value && props.host && $i && ($i.isAdmin || $i.policies.canManageCustomEmojis)) {
+			const host = props.host;
+			const name = customEmojiName.value;
+			menuItems.push({
+				text: i18n.ts.import,
+				icon: 'ti ti-download',
+				action: () => importEmoji(name, host, false),
+			});
+			if (props.menuReaction && react) {
+				menuItems.push({
+					text: i18n.ts.import + ' + ' + i18n.ts.doReaction,
+					icon: 'ti ti-plus',
+					action: () => importEmoji(name, host, true),
+				});
+			}
+		}
+
+		if (isLocal.value && props.menuReaction && react) {
 			menuItems.push({
 				text: i18n.ts.doReaction,
 				icon: 'ti ti-plus',
 				action: () => {
 					react(`:${props.name}:`);
-					sound.playMisskeySfx('reaction');
 				},
 			});
+		}
 
+		if (isLocal.value) {
 			menuItems.push({
+				type: 'divider',
+			}, {
 				text: i18n.ts.info,
 				icon: 'ti ti-info-circle',
 				action: async () => {
@@ -163,22 +174,38 @@ function onClick(ev: MouseEvent) {
 			});
 		}
 
-		menuItems.push({
-			text: i18n.ts.info,
-			icon: 'ti ti-info-circle',
-			action: async () => {
-				const { dispose } = os.popup(MkCustomEmojiDetailedDialog, {
-					emoji: await misskeyApiGet('emoji', {
-						name: customEmojiName.value,
-					}),
-				}, {
-					closed: () => dispose(),
-				});
-			},
-		});
-
-		if ($i?.isModerator ?? $i?.isAdmin) {
+		if (isMuted.value) {
 			menuItems.push({
+				text: i18n.ts.emojiUnmute,
+				icon: 'ti ti-mood-smile',
+				action: async () => {
+					await unmute();
+				},
+			});
+		} else {
+			menuItems.push({
+				text: i18n.ts.emojiMute,
+				icon: 'ti ti-mood-off',
+				action: async () => {
+					await mute();
+				},
+			});
+		}
+
+		if (isLocal.value) {
+			menuItems.push({
+				text: i18n.ts.addToEmojiPalette,
+				icon: 'ti ti-palette',
+				action: () => {
+					addToEmojiPalette(`:${props.name}:`);
+				},
+			});
+		}
+
+		if (($i?.isModerator ?? $i?.isAdmin) && isLocal.value) {
+			menuItems.push({
+				type: 'divider',
+			}, {
 				text: i18n.ts.edit,
 				icon: 'ti ti-pencil',
 				action: async () => {
@@ -191,14 +218,63 @@ function onClick(ev: MouseEvent) {
 	}
 }
 
+async function importEmoji(name: string, host: string, reactAfterCopy: boolean) {
+	if (customEmojisMap.has(name)) {
+		await os.alert({ type: 'error', text: i18n.ts.emojiAlreadyExists });
+		return;
+	}
+	const list = await os.apiWithDialog('admin/emoji/list-remote', { host, query: name, limit: 100 });
+	const emoji = list.find(item => item.name === name && item.host === host);
+	if (!emoji) {
+		await os.alert({ type: 'error', text: i18n.ts.notFound });
+		return;
+	}
+	await os.apiWithDialog('admin/emoji/copy', { emojiId: emoji.id });
+	await fetchCustomEmojis(true);
+	if (reactAfterCopy && customEmojisMap.has(name)) react?.(':' + name + ':');
+}
+
 async function edit(name: string) {
 	const emoji = await misskeyApi('emoji', {
 		name: name,
 	});
-	const { dispose } = os.popup(defineAsyncComponent(() => import('@/pages/emoji-edit-dialog.vue')), {
+	const { dispose } = await os.popupAsyncWithDialog(import('@/pages/emoji-edit-dialog.vue').then(x => x.default), {
 		emoji: emoji,
 	}, {
 		closed: () => dispose(),
+	});
+}
+
+function mute() {
+	// 確認ダイアログを開いている間に props が変わっても、ダイアログに出したものと同じ絵文字を対象にする
+	const targetEmojiCode = emojiCodeToMute.value;
+	const titleEmojiName = isLocal.value
+		? `:${customEmojiName.value}:`
+		: targetEmojiCode;
+	os.confirm({
+		type: 'question',
+		title: i18n.tsx.muteX({ x: titleEmojiName }),
+	}).then(({ canceled }) => {
+		if (canceled) {
+			return;
+		}
+		muteEmoji(targetEmojiCode);
+	});
+}
+
+function unmute() {
+	const targetEmojiCode = emojiCodeToMute.value;
+	const titleEmojiName = isLocal.value
+		? `:${customEmojiName.value}:`
+		: targetEmojiCode;
+	os.confirm({
+		type: 'question',
+		title: i18n.tsx.unmuteX({ x: titleEmojiName }),
+	}).then(({ canceled }) => {
+		if (canceled) {
+			return;
+		}
+		unmuteEmoji(targetEmojiCode);
 	});
 }
 
@@ -208,6 +284,7 @@ async function edit(name: string) {
 .root {
 	height: 2em;
 	vertical-align: middle;
+	-webkit-user-drag: none;
 	transition: transform 0.2s ease;
 
 	&:hover {

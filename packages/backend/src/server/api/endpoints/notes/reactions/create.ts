@@ -25,6 +25,12 @@ export const meta = {
 			id: '033d0620-5bfe-4027-965d-980b0c85a3ea',
 		},
 
+		tooManyReactions: {
+			message: 'Too many reactions to this note.',
+			code: 'TOO_MANY_REACTIONS',
+			id: 'da767c07-0f5d-4f11-9adf-e0c612260324',
+		},
+
 		alreadyReacted: {
 			message: 'You are already reacting to that note.',
 			code: 'ALREADY_REACTED',
@@ -66,6 +72,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				throw err;
 			});
 			await this.reactionService.create(me, note, ps.reaction).catch(err => {
+				if (err.id === 'ea345079-9338-4135-8940-09a04630ab10') throw new ApiError(meta.errors.tooManyReactions);
 				if (err.id === '51c42bb4-931a-456b-bff7-e5a8a70dd298') throw new ApiError(meta.errors.alreadyReacted);
 				if (err.id === 'e70412a4-7197-4726-8e74-f3e0deb92aa7') throw new ApiError(meta.errors.youHaveBeenBlocked);
 				if (err.id === '12c35529-3c79-4327-b1cc-e2cf63a71925') throw new ApiError(meta.errors.cannotReactToRenote);

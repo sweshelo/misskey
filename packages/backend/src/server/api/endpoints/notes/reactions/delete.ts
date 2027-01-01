@@ -30,25 +30,25 @@ export const meta = {
 			id: '764d9fce-f9f2-4a0e-92b1-6ceac9a7ad37',
 		},
 
+		multiReacted: {
+			message: 'Specify which reaction to delete.',
+			code: 'NO_REACTION_SPECIFIED',
+			id: '41b59a2c-6085-4bc7-8749-d09680bfb2e1',
+		},
+
 		notReacted: {
 			message: 'You are not reacting to that note.',
 			code: 'NOT_REACTED',
 			id: '92f4426d-4196-4125-aa5b-02943e2ec8fc',
 		},
-
-    multiReacted: {
-      message: 'For notes with multiple reactions, please specify the reaction to be deleted.',
-      code: 'NO_REACTION_SPECIFIED',
-      id: 'b21ffbbf-037c-bfc2-e29a-3edd6174a36b',
-    }
 	},
 } as const;
 
 export const paramDef = {
 	type: 'object',
 	properties: {
+		reaction: { type: 'string', minLength: 1, maxLength: 260 },
 		noteId: { type: 'string', format: 'misskey:id' },
-    reaction: { type: 'string' },
 	},
 	required: ['noteId'],
 } as const;
@@ -65,6 +65,7 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 				throw err;
 			});
 			await this.reactionService.delete(me, note, ps.reaction).catch(err => {
+				if (err.id === 'b21ffbbf-037c-bfc2-e29a-3edd6174a36b') throw new ApiError(meta.errors.multiReacted);
 				if (err.id === '60527ec9-b4cb-4a88-a6bd-32d3ad26817d') throw new ApiError(meta.errors.notReacted);
 				throw err;
 			});

@@ -29,7 +29,7 @@ import { FeaturedService } from '@/core/FeaturedService.js';
 import { trackPromise } from '@/misc/promise-tracker.js';
 import { isQuote, isRenote } from '@/misc/is-renote.js';
 import { ReactionsBufferingService } from '@/core/ReactionsBufferingService.js';
-import { PER_NOTE_REACTION_USER_PAIR_CACHE_MAX } from '@/const.js';
+import { PER_NOTE_REACTION_USER_PAIR_CACHE_MAX, MAX_REACTIONS_PER_ACCOUNT } from '@/const.js';
 
 const FALLBACK = '\u2764';
 
@@ -103,25 +103,7 @@ export class ReactionService {
 	}
 
 	@bindThis
-	public async create(user: { id: MiUser['id']; host: MiUser['host']; isBot: MiUser['isBot'] }, note: MiNote, _reaction?: string | null) {
-		// Check blocking
-		if (note.userId !== user.id) {
-			const blocked = await this.userBlockingService.checkBlocked(note.userId, user.id);
-			if (blocked) {
-				throw new IdentifiableError('e70412a4-7197-4726-8e74-f3e0deb92aa7');
-			}
-		}
-
-		// check visibility
-		if (!await this.noteEntityService.isVisibleForMe(note, user.id)) {
-			throw new IdentifiableError('68e9d2d1-48bf-42c2-b90a-b20e09fd3d48', 'Note not accessible for you.');
-		}
-
-		// Check if note is Renote
-		if (isRenote(note) && !isQuote(note)) {
-			throw new IdentifiableError('12c35529-3c79-4327-b1cc-e2cf63a71925', 'You cannot react to Renote.');
-		}
-
+	private async resolveReaction(user: Pick<MiUser, 'id' | 'host'>, note: MiNote, _reaction?: string | null): Promise<string> {
 		let reaction = _reaction ?? FALLBACK;
 
 		if (note.reactionAcceptance === 'likeOnly' || ((note.reactionAcceptance === 'likeOnlyForRemote' || note.reactionAcceptance === 'nonSensitiveOnlyForLocalLikeOnlyForRemote') && (user.host != null))) {
@@ -140,7 +122,9 @@ export class ReactionService {
 					});
 
 				if (emoji) {
-					if (emoji.roleIdsThatCanBeUsedThisEmojiAsReaction.length === 0 || (await this.roleService.getUserRoles(user.id)).some(r => emoji.roleIdsThatCanBeUsedThisEmojiAsReaction.includes(r.id))) {
+					const canUseLocalOnlyEmoji = note.userHost === reacterHost && (note.renoteUserHost == null || note.renoteUserHost === reacterHost);
+
+					if ((!emoji.localOnly || canUseLocalOnlyEmoji) && (emoji.roleIdsThatCanBeUsedThisEmojiAsReaction.length === 0 || (await this.roleService.getUserRoles(user.id)).some(r => emoji.roleIdsThatCanBeUsedThisEmojiAsReaction.includes(r.id)))) {
 						reaction = reacterHost ? `:${name}@${reacterHost}:` : `:${name}:`;
 
 						// センシティブ
@@ -163,7 +147,30 @@ export class ReactionService {
 				reaction = this.normalize(reaction);
 			}
 		}
+		return reaction;
+	}
 
+	@bindThis
+	public async create(user: { id: MiUser['id']; host: MiUser['host']; isBot: MiUser['isBot'] }, note: MiNote, _reaction?: string | null) {
+		// Check blocking
+		if (note.userId !== user.id) {
+			const blocked = await this.userBlockingService.checkBlocked(note.userId, user.id);
+			if (blocked) {
+				throw new IdentifiableError('e70412a4-7197-4726-8e74-f3e0deb92aa7');
+			}
+		}
+
+		// check visibility
+		if (!await this.noteEntityService.isVisibleForMe(note, user.id)) {
+			throw new IdentifiableError('68e9d2d1-48bf-42c2-b90a-b20e09fd3d48', 'Note not accessible for you.');
+		}
+
+		// Check if note is Renote
+		if (isRenote(note) && !isQuote(note)) {
+			throw new IdentifiableError('12c35529-3c79-4327-b1cc-e2cf63a71925', 'You cannot react to Renote.');
+		}
+
+		const reaction = await this.resolveReaction(user, note, _reaction);
 		const record: MiNoteReaction = {
 			id: this.idService.gen(),
 			noteId: note.id,
@@ -172,35 +179,35 @@ export class ReactionService {
 		};
 
 		try {
-			await this.noteReactionsRepository.insert(record);
+			await this.noteReactionsRepository.manager.transaction(async manager => {
+				// 同じユーザー・ノートの同時追加を直列化し、上限のすり抜けを防ぐ。
+				await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [user.id + '/' + note.id]);
+				const repo = manager.getRepository(this.noteReactionsRepository.target);
+				if (await repo.countBy({ userId: user.id, noteId: note.id }) >= MAX_REACTIONS_PER_ACCOUNT) {
+					throw new IdentifiableError('ea345079-9338-4135-8940-09a04630ab10');
+				}
+				await repo.insert(record);
+			});
 		} catch (e) {
 			if (isDuplicateKeyValueError(e)) {
-				const exists = await this.noteReactionsRepository.findOneBy({
-					noteId: note.id,
-					userId: user.id,
-					reaction,
-				});
-
-				// 同じリアクションがすでにされていたらエラー
-				if (exists) throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
-			} else {
-				throw e;
+				throw new IdentifiableError('51c42bb4-931a-456b-bff7-e5a8a70dd298');
 			}
+			throw e;
 		}
 
 		// Increment reactions count
 		if (this.meta.enableReactionsBuffering) {
 			await this.reactionsBufferingService.create(note.id, user.id, reaction, note.reactionAndUserPairCache);
 		} else {
-			const sql = `jsonb_set("reactions", '{${reaction}}', (COALESCE("reactions"->>'${reaction}', '0')::int + 1)::text::jsonb)`;
 			await this.notesRepository.createQueryBuilder().update()
 				.set({
-					reactions: () => sql,
+					reactions: () => `jsonb_set("reactions", ARRAY[:reaction], (COALESCE("reactions"->>:reaction, '0')::int + 1)::text::jsonb)`,
 					...(note.reactionAndUserPairCache.length < PER_NOTE_REACTION_USER_PAIR_CACHE_MAX ? {
-						reactionAndUserPairCache: () => `array_append("reactionAndUserPairCache", '${user.id}/${reaction}')`,
+						reactionAndUserPairCache: () => `array_append("reactionAndUserPairCache", :pair)`,
 					} : {}),
 				})
 				.where('id = :id', { id: note.id })
+				.setParameters({ reaction, pair: `${user.id}/${reaction}` })
 				.execute();
 		}
 
@@ -239,7 +246,7 @@ export class ReactionService {
 					},
 				});
 
-		this.globalEventService.publishNoteStream(note.id, 'reacted', {
+		this.globalEventService.publishNoteStream(note, 'reacted', {
 			reaction: decodedReaction.reaction,
 			emoji: customEmoji != null ? {
 				name: customEmoji.host ? `${customEmoji.name}@${customEmoji.host}` : `${customEmoji.name}@.`,
@@ -282,54 +289,52 @@ export class ReactionService {
 
 	@bindThis
 	public async delete(user: { id: MiUser['id']; host: MiUser['host']; isBot: MiUser['isBot']; }, note: MiNote, reaction?: string) {
-		// if already unreacted
-		const exist = await this.noteReactionsRepository.find({
-			where: {
-				noteId: note.id,
-				userId: user.id,
-				reaction,
-			},
+		// API 上の :name@.: と保存形式の :name: の両方を受け付ける。
+		const localReaction = reaction?.replace(/@\.:$/, ':');
+		const target = reaction != null && user.host != null
+			? await this.resolveReaction(user, note, reaction)
+			: localReaction?.includes('\u200d') ? localReaction : localReaction?.replace(/\ufe0f/g, '');
+		const matches = await this.noteReactionsRepository.find({
+			where: { noteId: note.id, userId: user.id, ...(target == null ? {} : { reaction: target }) },
+			take: 2,
 		});
-
+		if (matches.length > 1) {
+			throw new IdentifiableError('b21ffbbf-037c-bfc2-e29a-3edd6174a36b', 'Specify a reaction');
+		}
+		const exist = matches[0];
 		if (exist == null) {
 			throw new IdentifiableError('60527ec9-b4cb-4a88-a6bd-32d3ad26817d', 'not reacted');
 		}
 
-		if (exist.length > 1 && !reaction) {
-			throw new IdentifiableError('b21ffbbf-037c-bfc2-e29a-3edd6174a36b', 'multi reacted');
-		}
-
-		const target = exist[0];
-
-		if (!target) {
-			throw new IdentifiableError('60527ec9-b4cb-4a88-a6bd-32d3ad26817d', 'not reacted');
-		}
-
 		// Delete reaction
-		const result = await this.noteReactionsRepository.delete(target.id);
+		const result = await this.noteReactionsRepository.delete(exist.id);
 
 		if (result.affected !== 1) {
 			throw new IdentifiableError('60527ec9-b4cb-4a88-a6bd-32d3ad26817d', 'not reacted');
 		}
 
 		// Decrement reactions count
-		const sql = `jsonb_set("reactions", '{${target.reaction}}', (COALESCE("reactions"->>'${target.reaction}', '0')::int - 1)::text::jsonb)`;
-		await this.notesRepository.createQueryBuilder().update()
-			.set({
-				reactions: () => sql,
-				reactionAndUserPairCache: () => `array_remove("reactionAndUserPairCache", '${user.id}/${target.reaction}')`,
-			})
-			.where('id = :id', { id: note.id })
-			.execute();
+		if (this.meta.enableReactionsBuffering) {
+			await this.reactionsBufferingService.delete(note.id, user.id, exist.reaction);
+		} else {
+			await this.notesRepository.createQueryBuilder().update()
+				.set({
+					reactions: () => `jsonb_set("reactions", ARRAY[:reaction], (COALESCE("reactions"->>:reaction, '0')::int - 1)::text::jsonb)`,
+					reactionAndUserPairCache: () => `array_remove("reactionAndUserPairCache", :pair)`,
+				})
+				.where('id = :id', { id: note.id })
+				.setParameters({ reaction: exist.reaction, pair: `${user.id}/${exist.reaction}` })
+				.execute();
+		}
 
-		this.globalEventService.publishNoteStream(note.id, 'unreacted', {
-			reaction: this.decodeReaction(target.reaction).reaction,
+		this.globalEventService.publishNoteStream(note, 'unreacted', {
+			reaction: this.decodeReaction(exist.reaction).reaction,
 			userId: user.id,
 		});
 
 		//#region 配信
 		if (this.userEntityService.isLocalUser(user) && !note.localOnly) {
-			const content = this.apRendererService.addContext(this.apRendererService.renderUndo(await this.apRendererService.renderLike(target, note), user));
+			const content = this.apRendererService.addContext(this.apRendererService.renderUndo(await this.apRendererService.renderLike(exist, note), user));
 			const dm = this.apDeliverManagerService.createDeliverManager(user, content);
 			if (note.userHost !== null) {
 				const reactee = await this.usersRepository.findOneBy({ id: note.userId });

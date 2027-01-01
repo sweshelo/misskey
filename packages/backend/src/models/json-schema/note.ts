@@ -256,19 +256,22 @@ export const packedNoteSchema = {
 			type: 'number',
 			optional: true, nullable: false,
 		},
+		hasPoll: {
+			type: 'boolean',
+			optional: true, nullable: false,
+		},
 
+		myReactions: {
+			type: 'array',
+			optional: true, nullable: false,
+			items: {
+				type: 'string',
+				optional: false, nullable: false,
+			},
+		},
 		myReaction: {
 			type: 'string',
 			optional: true, nullable: true,
 		},
-
-    myReactions: {
-      type: 'array',
-      optional: true, nullable: true,
-      items: {
-        type: 'string',
-        optional: false, nullable: false
-      }
-    }
 	},
 } as const;

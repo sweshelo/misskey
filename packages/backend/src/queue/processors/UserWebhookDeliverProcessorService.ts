@@ -9,7 +9,7 @@ import { DI } from '@/di-symbols.js';
 import type { WebhooksRepository } from '@/models/_.js';
 import type { Config } from '@/config.js';
 import type Logger from '@/logger.js';
-import { HttpRequestService } from '@/core/HttpRequestService.js';
+import { discardResponseBody, HttpRequestService } from '@/core/HttpRequestService.js';
 import { StatusError } from '@/misc/status-error.js';
 import { bindThis } from '@/decorators.js';
 import { QueueLoggerService } from '../QueueLoggerService.js';
@@ -36,39 +36,39 @@ export class UserWebhookDeliverProcessorService {
 	public async process(job: Bull.Job<UserWebhookDeliverJobData>): Promise<string> {
 		try {
 			this.logger.debug(`delivering ${job.data.webhookId}`);
-			const isDiscord = job.data.to.startsWith('https://discordapp.com') || job.data.to.startsWith('https://discord.com');
 
-			if (isDiscord && job.data.type !== 'note') throw Error('Not new post');
+			const url = new URL(job.data.to);
+			const discord = url.protocol === 'https:' && ['discord.com', 'discordapp.com'].includes(url.hostname) && url.pathname.startsWith('/api/webhooks/');
+			if (discord && job.data.type !== 'note') return 'Skip non-note Discord event';
 
-			const res = (isDiscord)
-				? await this.httpRequestService.send(job.data.to, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-					},
-					body: JSON.stringify({
-						content: `[@${job.data.content.note.user?.name}](https://misskey.sweshelo.jp/notes/${job.data.content.note.id})\n> ${job.data.content.note.text}`,
-					})
-				})
-				: await this.httpRequestService.send(job.data.to, {
-					method: 'POST',
-					headers: {
-						'User-Agent': 'Misskey-Hooks',
-						'X-Misskey-Host': this.config.host,
-						'X-Misskey-Hook-Id': job.data.webhookId,
-						'X-Misskey-Hook-Secret': job.data.secret,
-						'Content-Type': 'application/json',
-					},
-					body: JSON.stringify({
-						server: this.config.url,
-						hookId: job.data.webhookId,
-						userId: job.data.userId,
-						eventId: job.data.eventId,
-						createdAt: job.data.createdAt,
-						type: job.data.type,
-						body: job.data.content,
-					}),
-				});
+			const res = await this.httpRequestService.send(job.data.to, discord && 'note' in job.data.content ? {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					content: (`[@${job.data.content.note.user.name ?? job.data.content.note.user.username}](${this.config.url}/notes/${job.data.content.note.id})\n> ${job.data.content.note.text ?? ''}`).slice(0, 2000),
+					allowed_mentions: { parse: [] },
+				}),
+			} : {
+				method: 'POST',
+				headers: {
+					'User-Agent': 'Misskey-Hooks',
+					'X-Misskey-Host': this.config.host,
+					'X-Misskey-Hook-Id': job.data.webhookId,
+					'X-Misskey-Hook-Secret': job.data.secret,
+					'Content-Type': 'application/json',
+				},
+				body: JSON.stringify({
+					server: this.config.url,
+					hookId: job.data.webhookId,
+					userId: job.data.userId,
+					eventId: job.data.eventId,
+					createdAt: job.data.createdAt,
+					type: job.data.type,
+					body: job.data.content,
+				}),
+			});
+
+			discardResponseBody(res);
 
 			this.webhooksRepository.update({ id: job.data.webhookId }, {
 				latestSentAt: new Date(),
