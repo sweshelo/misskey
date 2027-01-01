@@ -22,6 +22,7 @@ on:
       - pnpm-workspace.yaml
       - .node-version
       - .github/misskey/configure-test.mjs
+      - .github/misskey/diagnostics-base.sh
       - .github/misskey/test.yml
       - packages-private/diagnostics-shared/**
       - packages-private/diagnostics-frontend/**
@@ -56,28 +57,25 @@ jobs:
           - 6379
 
     steps:
-      # head は PR をマージした結果 (github.sha = refs/pull/<番号>/merge のコミット)、
-      # base はその第1親を使う。PR ブランチが base に追従していなくても、PR 自身の差分だけを比較できる
-      - name: Checkout base
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-          path: base
-          submodules: true
-
-      - name: Switch base to the merge commit's first parent
-        id: base
-        working-directory: base
-        run: |
-          git checkout --detach HEAD^1
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Checkout head
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
           path: head
+          submodules: true
+
+      - name: Resolve diagnostics base
+        id: base
+        working-directory: head
+        run: bash .github/misskey/diagnostics-base.sh
+
+      - name: Checkout base
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ steps.base.outputs.sha }}
+          path: base
           submodules: true
 
       - name: Setup pnpm
