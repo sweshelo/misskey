@@ -9,12 +9,12 @@ SPDX-License-Identifier: AGPL-3.0-only
 	v-ripple="canToggle"
 	class="_button"
 	:class="[$style.root, { [$style.reacted]: reacted, [$style.canToggle]: canToggle, [$style.small]: prefer.s.reactionsDisplaySize === 'small', [$style.large]: prefer.s.reactionsDisplaySize === 'large' }]"
+	:aria-label="`${emojiName} ${count}`"
 	:aria-pressed="reacted"
 	@click="toggleReaction()"
 	@contextmenu.prevent.stop="menu"
 >
 	<MkReactionIcon style="pointer-events: none;" :class="prefer.s.limitWidthOfReaction ? $style.limitWidth : ''" :reaction="reaction" :emojiUrl="reactionEmojis[emojiName]"/>
-	<span :class="$style.count">{{ count }}</span>
 	<MkAvatar v-for="user in users" :key="user.id" :user="user" :class="$style.avatar" :decorations="[]"/>
 </button>
 </template>
@@ -312,32 +312,18 @@ if (!mock) {
 		height: 32px;
 		font-size: 1em;
 		border-radius: 4px;
-
-		> .count {
-			font-size: 0.9em;
-			line-height: 32px;
-		}
 	}
 
 	&.large {
 		height: 52px;
 		font-size: 2em;
 		border-radius: 8px;
-
-		> .count {
-			font-size: 0.6em;
-			line-height: 52px;
-		}
 	}
 
 	&.reacted, &.reacted:hover {
 		background: var(--MI_THEME-accentedBg);
 		color: var(--MI_THEME-accent);
 		box-shadow: 0 0 0 1px var(--MI_THEME-accent) inset;
-
-		> .count {
-			color: var(--MI_THEME-accent);
-		}
 
 		> .icon {
 			filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.5));
@@ -348,11 +334,5 @@ if (!mock) {
 .limitWidth {
 	max-width: 70px;
 	object-fit: contain;
-}
-
-.count {
-	font-size: 0.7em;
-	line-height: 42px;
-	margin: 0 0 0 4px;
 }
 </style>

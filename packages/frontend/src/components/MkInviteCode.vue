@@ -6,6 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 <template>
 <MkFolder>
 	<template #label>{{ invite.code }}</template>
+	<template v-if="canShare" #caption><i class="ti ti-qrcode"></i> {{ i18n.ts.qr }}</template>
 	<template #suffix>
 		<span v-if="invite.used">{{ i18n.ts.used }}</span>
 		<span v-else-if="isExpired" style="color: var(--MI_THEME-error)">{{ i18n.ts.expired }}</span>
@@ -13,8 +14,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 	</template>
 	<template #footer>
 		<div class="_buttons">
-			<MkButton v-if="!invite.used && !isExpired" primary rounded @click="copyInviteCode()"><i class="ti ti-copy"></i> {{ i18n.ts.copy }}</MkButton>
-			<MkButton v-if="!invite.used && !isExpired" rounded @click="copyToClipboard(inviteUrl)"><i class="ti ti-link"></i> {{ i18n.ts.copyLink }}</MkButton>
+			<MkButton v-if="canShare" primary rounded @click="copyInviteCode()"><i class="ti ti-copy"></i> {{ i18n.ts.copy }}</MkButton>
+			<MkButton v-if="canShare" rounded @click="copyToClipboard(inviteUrl)"><i class="ti ti-link"></i> {{ i18n.ts.copyLink }}</MkButton>
 			<MkButton v-if="!invite.used || moderator" danger rounded @click="deleteCode()"><i class="ti ti-trash"></i> {{ i18n.ts.delete }}</MkButton>
 		</div>
 	</template>
@@ -25,9 +26,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 				<div :class="$style.label">{{ i18n.ts.invitationCode }}</div>
 				<div class="_selectableAtomic">{{ invite.code }}</div>
 			</div>
-			<div v-if="!invite.used && !isExpired">
+			<div v-if="canShare">
 				<div :class="$style.label">{{ i18n.ts.qrcodeToInvite }}</div>
-				<img :src="qrImage" :alt="i18n.ts.qrcode" width="196" height="196">
+				<MkQrCode :value="inviteUrl"/>
 			</div>
 			<div v-if="moderator">
 				<div :class="$style.label">{{ i18n.ts.inviteCodeCreator }}</div>
@@ -65,13 +66,12 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { computed } from 'vue';
-import { qrcode } from 'etiket/qr';
 import * as Misskey from 'misskey-js';
 import MkFolder from '@/components/MkFolder.vue';
 import MkButton from '@/components/MkButton.vue';
+import MkQrCode from '@/components/MkQrCode.vue';
 import { copyToClipboard } from '@/utility/copy-to-clipboard.js';
-import { inviteQrOptions } from '@/utility/qr-code.js';
+import { useInviteCode } from '@/composables/use-invite-code.js';
 import { i18n } from '@/i18n.js';
 import * as os from '@/os.js';
 
@@ -84,12 +84,7 @@ const emits = defineEmits<{
 	(event: 'deleted', value: string): void;
 }>();
 
-const inviteUrl = computed(() => window.location.origin + '/?invite=' + encodeURIComponent(props.invite.code));
-const qrImage = computed(() => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qrcode(inviteUrl.value, inviteQrOptions)));
-
-const isExpired = computed(() => {
-	return props.invite.expiresAt && new Date(props.invite.expiresAt) < new Date();
-});
+const { inviteUrl, isExpired, canShare } = useInviteCode(() => props.invite);
 
 function deleteCode() {
 	os.apiWithDialog('invite/delete', {

@@ -6,13 +6,10 @@ SPDX-License-Identifier: AGPL-3.0-only
 <template>
 <div :class="$style.root">
 	<div :class="[$style.content]">
-		<div
-			v-flip :style="{
-				'cursor': canShare ? 'pointer' : 'default',
-			}"
-			:class="$style.qr" @click="share"
-			v-html="qrSvg"
-		></div>
+		<button v-if="canShare" v-flip type="button" class="_button" :class="$style.share" :aria-label="i18n.ts.share" @click="share">
+			<MkQrCode :value="qrUrl"/>
+		</button>
+		<MkQrCode v-else v-flip :value="qrUrl"/>
 		<div v-flip :class="$style.user">
 			<MkAvatar :class="$style.avatar" :user="$i" :indicator="false"/>
 			<div>
@@ -27,18 +24,14 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import tinycolor from 'tinycolor2';
-import { qrcode } from 'etiket/qr';
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { url, host } from '@@/js/config.js';
 import type { Directive } from 'vue';
-import { instance } from '@/instance.js';
+import MkQrCode from '@/components/MkQrCode.vue';
 import { ensureSignin } from '@/i.js';
 import { userPage, userName } from '@@/js/user.js';
 import misskeysvg from '/client-assets/misskey.svg';
-import { getStaticImageUrl } from '@/utility/media-proxy.js';
 import { i18n } from '@/i18n.js';
-import { qrOptions } from '@/utility/qr-code.js';
 
 const $i = ensureSignin();
 
@@ -51,28 +44,12 @@ const shareData = computed(() => ({
 }));
 const canShare = computed(() => navigator.canShare && navigator.canShare(shareData.value));
 
-const qrColor = computed(() => tinycolor(instance.themeColor ?? '#86b300'));
-const qrHsl = computed(() => qrColor.value.toHsl());
+const qrUrl = `${url}/users/${$i.id}`;
 
 function share() {
 	if (!canShare.value) return;
 	return navigator.share(shareData.value);
 }
-
-const qrSvg = computed(() => {
-	return qrcode(`${url}/users/${$i.id}`, {
-		...qrOptions,
-		size: 600,
-		margin: 3,
-		color: tinycolor(`hsl(${qrHsl.value.h}, 100, 18)`).toRgbString(),
-		background: tinycolor(`hsl(${qrHsl.value.h}, 100, 97)`).toRgbString(),
-		logo: {
-			imageUrl: instance.iconUrl ? getStaticImageUrl(instance.iconUrl) : `${url}/favicon.ico`,
-			size: 0.25,
-			margin: 16,
-		},
-	});
-});
 
 //#region flip
 const THRESHOLD = -3;
@@ -145,22 +122,9 @@ $avatarSize: 58px;
 	align-items: center;
 }
 
-.qr {
-	position: relative;
-	margin: 0 auto;
+.share {
 	width: 100%;
 	max-width: 230px;
-	border-radius: 12px;
-	overflow: clip;
-	aspect-ratio: 1;
-
-	> svg {
-		position: absolute;
-		top: 0;
-		left: 0;
-		width: 100%;
-		height: 100%;
-	}
 }
 
 .user {

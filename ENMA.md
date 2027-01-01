@@ -19,11 +19,11 @@ git diff 37b837a05a584d23c0a27f7799f8e079e565813f HEAD -- packages/backend/src/c
 | 複数リアクション | 同一人・同一投稿・同一絵文字のみ重複禁止。表示中の自分の絵文字を押すとそれだけ解除。「いいねのみ」はハートの切り替えを維持。旧 NodeInfo の公称値 128 件を実際の上限に合わせ、並行追加も制御 | ReactionService.ts、NoteReaction.ts、notes/reactions、NodeinfoServerService.ts |
 | 表示と同期 | 自分の反応を配列で保持。単一ノート、一覧、リノート、ポーリング、ストリームで共用。Redis から複数絵文字を同時に書き戻した際の集計も修正。旧版のストリーム 7 箇所の処理を上流の共通メソッドに集約 | NoteEntityService.ts、ReactionsBufferingService.ts、use-note-capture.ts、note-reactions.ts |
 | 連合 | Like に対応した絵文字を Undo で指定。対象が分からない複数件からは削除しない。相手実装が単一リアクションだけを扱う場合、全件が反映される保証はない | ApInboxService.ts、ReactionService.ts |
-| リアクション欄 | 件数と最大 10 人のアイコン。表示領域に入った後だけ取得し、アバターのデータ節約時は取得を抑制 | MkReactionsViewer*.vue |
+| リアクション欄 | 絵文字と最大 10 人のアイコン。絵文字別の件数は読み上げ用に維持。表示領域に入った後だけ取得し、アバターのデータ節約時は取得を抑制 | MkReactionsViewer*.vue |
 | リモート絵文字 | 権限のある利用者が投稿からインポート、またはインポート後にリアクション。ホスト・名前を照合し、同名のローカル絵文字がある場合は停止 | MkCustomEmoji.vue、mfm-renderer.ts |
 | 投稿と TL | 複数行 CW、チャンネルの公開範囲指定。Web 投稿は従来どおりチャンネル内でローカル限定。API クライアントでは localOnly を明示する。公開リストの HTTP タイムラインは閲覧者自身の権限を使用。専用ストリームの所有者制限は旧版と同じ | MkPostForm.vue、NoteCreateService.ts、FanoutTimelineEndpointService.ts、channels/timeline.ts、notes/user-list-timeline.ts |
 | MFM・表示 | `$[crop.top=10,right=5,bottom=10,left=5 内容]`、猫化無効スイッチ、旧端末設定の引き継ぎ、表示 URL とリンク先のホスト相違の警告。画像の拡張子除去は WebP 読込失敗時だけ再試行 | mfm-renderer.ts、preferences.ts、extract-url-from-mfm.ts、MkAvatar.vue |
-| 招待 | 招待リンクのコピー、QR、`?invite=` の入力補助。上流の QR ライブラリを再利用して依存ファイルの独自変更を解消 | MkInviteCode.vue、MkSignupDialog.form.vue |
+| 招待 | 単発発行時と一覧の詳細に `/qr` と同じデザインの QR を表示。招待リンクのコピーと `?invite=` の入力補助に対応 | MkInviteCode*.vue、MkQrCode.vue、MkSignupDialog.form.vue |
 | 運用 | 旧版のメンションスパム判定、非表示設定を尊重した外部ユーザーのオンライン推定、Discord の新規投稿 Webhook。リンクに自サーバー URL を使い、Discord のメンション展開を抑制 | ApNoteService.ts、UserEntityService.ts、UserWebhookDeliverProcessorService.ts |
 
 旧版のコメントだけのメディアプロキシ差分、デバッグ出力、重複 UI、古い自動生成型は持ち込んでいません。翻訳は上流の運用に合わせ日本語を原文とし、旧版独自の英語 denyaize 1 行は移植していません。対応翻訳がない表示は日本語にフォールバックします。

@@ -4,7 +4,9 @@
  */
 
 import { describe, expect, test } from 'vitest';
+import { reactive } from 'vue';
 import * as mfm from 'mfm-js';
+import { useInviteCode } from '@/composables/use-invite-code.js';
 import { normalizeReaction, createReactionTracker } from '@/utility/note-reactions.js';
 import { extractUrlFromMfm, hasMisleadingLink } from '@/utility/extract-url-from-mfm.js';
 
@@ -25,6 +27,28 @@ describe('Enma reactions', () => {
 		expect(normalizeReaction(':a-b:')).toBe(':a-b@.:');
 		expect(normalizeReaction(':a@example.org:')).toBe(':a@example.org:');
 		expect(normalizeReaction('❤️')).toBe('❤');
+	});
+});
+
+describe('Enma invitations', () => {
+	test('コピーと QR で同じ招待 URL を使い、登録フォームで元のコードを復元できる', () => {
+		const invite = { code: 'a+b&c#d', expiresAt: null, used: false };
+		const { inviteUrl, canShare } = useInviteCode(() => invite);
+		const link = new URL(inviteUrl.value);
+		expect(link.origin).toBe(window.location.origin);
+		expect(link.pathname).toBe('/');
+		expect(link.searchParams.get('invite')).toBe(invite.code);
+		expect(canShare.value).toBe(true);
+	});
+
+	test('使用済みと期限切れの招待コードは共有しない', () => {
+		const invite = reactive({ code: 'ABC', used: true, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+		const { canShare } = useInviteCode(() => invite);
+		expect(canShare.value).toBe(false);
+		invite.used = false;
+		expect(canShare.value).toBe(true);
+		invite.expiresAt = new Date(0).toISOString();
+		expect(canShare.value).toBe(false);
 	});
 });
 
