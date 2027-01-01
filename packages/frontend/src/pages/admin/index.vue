@@ -39,6 +39,7 @@ import MkSuperMenu from '@/components/MkSuperMenu.vue';
 import MkInfo from '@/components/MkInfo.vue';
 import { instance } from '@/instance.js';
 import { lookup } from '@/utility/lookup.js';
+import { showCreatedInviteCodes } from '@/utility/invite-code.js';
 import * as os from '@/os.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 import { lookupUser, lookupUserByEmail, lookupFile } from '@/utility/admin-lookup.js';
@@ -281,12 +282,7 @@ provideMetadataReceiver((metadataGetter) => {
 provideReactiveMetadata(INFO);
 
 function invite() {
-	misskeyApi('admin/invite/create').then(x => {
-		os.alert({
-			type: 'info',
-			text: x[0].code,
-		});
-	}).catch(err => {
+	misskeyApi('admin/invite/create').then(showCreatedInviteCodes).catch(err => {
 		os.alert({
 			type: 'error',
 			text: err,

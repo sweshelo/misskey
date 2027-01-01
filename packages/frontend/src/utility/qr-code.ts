@@ -5,6 +5,9 @@
 
 import type { QRCodeOptions, QRCodeSVGOptions, CornerOptions } from 'etiket/qr';
 
+// インスタンスのテーマカラーが未設定でも、閲覧者の明暗テーマによらず同じ配色で描画する。
+export const defaultQrThemeColor = '#86b300';
+
 const qrCornerOptions: CornerOptions = {
 	outerShape: 'extra-rounded',
 	innerShape: 'dots',
@@ -21,9 +24,6 @@ export const qrOptions: QRCodeOptions & QRCodeSVGOptions = {
 		bottomLeft: qrCornerOptions,
 	},
 };
-
-// 画像として埋め込む場合は明暗テーマに関係なく白地に黒で読み取れるようにする。
-export const inviteQrOptions = { ...qrOptions, margin: 4, color: '#000', background: '#fff' };
 
 export async function qrcodeImageBitmap(text: string, options: QRCodeOptions & QRCodeSVGOptions & { size: number }): Promise<ImageBitmap> {
 	const { qrcode } = await import('etiket/qr');

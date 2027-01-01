@@ -46,10 +46,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import * as Misskey from 'misskey-js';
-import { computed, markRaw, ref, useTemplateRef } from 'vue';
+import { computed, markRaw, ref } from 'vue';
 import { i18n } from '@/i18n.js';
-import * as os from '@/os.js';
+import { showCreatedInviteCodes } from '@/utility/invite-code.js';
 import { misskeyApi } from '@/utility/misskey-api.js';
 import MkButton from '@/components/MkButton.vue';
 import MkFolder from '@/components/MkFolder.vue';
@@ -107,11 +106,7 @@ async function createWithOptions() {
 	};
 
 	const tickets = await misskeyApi('admin/invite/create', options);
-	os.alert({
-		type: 'success',
-		title: i18n.ts.inviteCodeCreated,
-		text: tickets.map(x => x.code).join('\n'),
-	});
+	showCreatedInviteCodes(tickets);
 
 	tickets.forEach(ticket => paginator.prepend(ticket));
 }
