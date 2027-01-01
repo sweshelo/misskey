@@ -5,29 +5,24 @@
 
 process.env.NODE_ENV = 'test';
 
-import { jest } from '@jest/globals';
-import { ModuleMocker } from 'jest-mock';
+import { afterAll, beforeAll, describe, test, expect, vi } from 'vitest';
+import type { Mocked } from 'vitest';
 import { Test } from '@nestjs/testing';
-import { GlobalModule } from '@/GlobalModule.js';
-import { RelayService } from '@/core/RelayService.js';
-import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
-import { CreateSystemUserService } from '@/core/CreateSystemUserService.js';
-import { UserEntityService } from '@/core/entities/UserEntityService.js';
-import { QueueService } from '@/core/QueueService.js';
-import { IdService } from '@/core/IdService.js';
-import type { RelaysRepository } from '@/models/_.js';
-import { DI } from '@/di-symbols.js';
+import { mockDeep } from 'vitest-mock-extended';
 import type { TestingModule } from '@nestjs/testing';
-import type { MockFunctionMetadata } from 'jest-mock';
-
-const moduleMocker = new ModuleMocker(global);
+import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
+import { UserEntityService } from '@/core/entities/UserEntityService.js';
+import { IdService } from '@/core/IdService.js';
+import { QueueService } from '@/core/QueueService.js';
+import { RelayService } from '@/core/RelayService.js';
+import { SystemAccountService } from '@/core/SystemAccountService.js';
+import { GlobalModule } from '@/GlobalModule.js';
+import { UtilityService } from '@/core/UtilityService.js';
 
 describe('RelayService', () => {
 	let app: TestingModule;
 	let relayService: RelayService;
-	let queueService: jest.Mocked<QueueService>;
-	let relaysRepository: RelaysRepository;
-	let userEntityService: UserEntityService;
+	let queueService: Mocked<QueueService>;
 
 	beforeAll(async () => {
 		app = await Test.createTestingModule({
@@ -36,20 +31,19 @@ describe('RelayService', () => {
 			],
 			providers: [
 				IdService,
-				CreateSystemUserService,
 				ApRendererService,
 				RelayService,
 				UserEntityService,
+				SystemAccountService,
+				UtilityService,
 			],
 		})
 			.useMocker((token) => {
 				if (token === QueueService) {
-					return { deliver: jest.fn() };
+					return { deliver: vi.fn() };
 				}
 				if (typeof token === 'function') {
-					const mockMetadata = moduleMocker.getMetadata(token) as MockFunctionMetadata<any, any>;
-					const Mock = moduleMocker.generateFromMetadata(mockMetadata);
-					return new Mock();
+					return mockDeep<typeof token>();
 				}
 			})
 			.compile();
@@ -57,9 +51,7 @@ describe('RelayService', () => {
 		app.enableShutdownHooks();
 
 		relayService = app.get<RelayService>(RelayService);
-		queueService = app.get<QueueService>(QueueService) as jest.Mocked<QueueService>;
-		relaysRepository = app.get<RelaysRepository>(DI.relaysRepository);
-		userEntityService = app.get<UserEntityService>(UserEntityService);
+		queueService = app.get<QueueService>(QueueService) as Mocked<QueueService>;
 	});
 
 	afterAll(async () => {
@@ -102,5 +94,32 @@ describe('RelayService', () => {
 	test('removeRelay: fail', async () => {
 		await expect(relayService.removeRelay('https://x.example.com'))
 			.rejects.toThrow('relay not found');
+	});
+
+	describe('relayAccepted', () => {
+		test('リレー以外のアクターからの応答は受け付けない', async () => {
+			const relay = await relayService.addRelay('https://relay-a.example.com/inbox');
+
+			const result = await relayService.relayAccepted(relay.id, { inbox: 'https://other.example.com/inbox', sharedInbox: null });
+
+			expect(JSON.parse(result)).toEqual({ affected: 0 });
+			const list = await relayService.listRelay();
+			expect(list.find(r => r.id === relay.id)?.status).toBe('requesting');
+
+			await relayService.removeRelay(relay.inbox);
+		});
+
+		test('登録したURLとホスト名の大文字小文字が異なっていても受け付ける', async () => {
+			const relay = await relayService.addRelay('https://Relay-B.Example.com/inbox');
+
+			const result = await relayService.relayAccepted(relay.id, { inbox: 'https://relay-b.example.com/inbox', sharedInbox: null });
+
+			expect(JSON.parse(result)).toEqual({ affected: 1 });
+			const list = await relayService.listRelay();
+			expect(list.find(r => r.id === relay.id)?.status).toBe('accepted');
+			expect(await relayService.isRelayActor({ inbox: 'https://relay-b.example.com/inbox', sharedInbox: null })).toBe(true);
+
+			await relayService.removeRelay(relay.inbox);
+		});
 	});
 });

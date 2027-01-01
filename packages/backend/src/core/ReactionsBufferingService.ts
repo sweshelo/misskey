@@ -171,17 +171,25 @@ export class ReactionsBufferingService implements OnApplicationShutdown {
 
 		// TODO: SQL一個にまとめたい
 		for (const [noteId, buffered] of bufferedMap) {
-			const sql = Object.entries(buffered.deltas)
-				.map(([reaction, count]) =>
-					`jsonb_set("reactions", '{${reaction}}', (COALESCE("reactions"->>'${reaction}', '0')::int + ${count})::text::jsonb)`)
-				.join(' || ');
+			const deltas = Object.entries(buffered.deltas);
+			if (deltas.length === 0) continue;
 
-			this.notesRepository.createQueryBuilder().update()
+			const expressions: string[] = [];
+			const parameters: Record<string, string | number> = {};
+			for (const [i, [reaction, count]] of deltas.entries()) {
+				expressions.push(`jsonb_build_object(:reaction${i}::text, COALESCE("reactions"->>:reaction${i}, '0')::int + :count${i})`);
+				parameters[`reaction${i}`] = reaction;
+				parameters[`count${i}`] = count;
+			}
+			const sql = '"reactions" || ' + expressions.join(' || ');
+
+			await this.notesRepository.createQueryBuilder().update()
 				.set({
 					reactions: () => sql,
 					reactionAndUserPairCache: buffered.pairs.map(x => x.join('/')),
 				})
 				.where('id = :id', { id: noteId })
+				.setParameters(parameters)
 				.execute();
 		}
 	}

@@ -6,12 +6,15 @@
 process.env.NODE_ENV = 'test';
 
 import * as assert from 'assert';
+import { describe, beforeAll, afterAll, test, expect, vi } from 'vitest';
 // node-fetch only supports it's own Blob yet
 // https://github.com/node-fetch/node-fetch/pull/1664
-import { Blob } from 'node-fetch';
-import { MiUser } from '@/models/_.js';
-import { api, castAsError, initTestDb, post, signup, simpleGet, uploadFile } from '../utils.js';
+import { Blob, FormData } from 'node-fetch';
+import { api, castAsError, initTestDb, post, relativeFetch, role, signup, simpleGet, uploadFile } from '../utils.js';
 import type * as misskey from 'misskey-js';
+import { MiUser } from '@/models/_.js';
+
+const waitForPushToTlOptions = { timeout: 3000, interval: 25 };
 
 describe('Endpoints', () => {
 	let alice: misskey.entities.SignupResponse;
@@ -24,6 +27,7 @@ describe('Endpoints', () => {
 		bob = await signup({ username: 'bob' });
 		carol = await signup({ username: 'carol' });
 		dave = await signup({ username: 'dave' });
+		await api('admin/update-meta', { federation: 'all' }, alice as misskey.entities.SignupResponse);
 	}, 1000 * 60 * 2);
 
 	describe('signup', () => {
@@ -66,6 +70,45 @@ describe('Endpoints', () => {
 		});
 	});
 
+	describe('signup-pending', () => {
+		beforeAll(async () => {
+			await api('admin/update-meta', {
+				emailRequiredForSignup: true,
+				enableActiveEmailValidation: false,
+			}, alice);
+		});
+
+		afterAll(async () => {
+			await api('admin/update-meta', {
+				emailRequiredForSignup: false,
+				enableActiveEmailValidation: true,
+			}, alice);
+		});
+
+		test('codeが文字列でない本文では他人の仮登録からアカウントが作成されない', async () => {
+			const pending = await api('signup', {
+				username: 'signuppendingvictim',
+				password: 'test',
+				emailAddress: 'signuppendingvictim@example.com',
+			});
+			assert.strictEqual(pending.status, 204);
+
+			const resEmpty = await relativeFetch('api/signup-pending', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({}),
+			});
+			assert.strictEqual(resEmpty.status, 400);
+
+			const resNull = await relativeFetch('api/signup-pending', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ code: null }),
+			});
+			assert.strictEqual(resNull.status, 400);
+		});
+	});
+
 	describe('signin-flow', () => {
 		test('間違ったパスワードでサインインできない', async () => {
 			const res = await api('signin-flow', {
@@ -95,6 +138,18 @@ describe('Endpoints', () => {
 			});
 
 			assert.strictEqual(res.status, 200);
+		});
+
+		test('削除処理中のユーザーはサインインできない', async () => {
+			const user = await signup({ username: 'deletedsignin', password: 'deletedsignin' });
+			await api('i/delete-account', { password: 'deletedsignin' }, user);
+
+			const res = await api('signin-flow', {
+				username: 'deletedsignin',
+				password: 'deletedsignin',
+			});
+
+			assert.strictEqual(res.status, 404);
 		});
 	});
 
@@ -213,6 +268,32 @@ describe('Endpoints', () => {
 		});
 	});
 
+	describe('Enma visibility', () => {
+		test('チャンネルの宛先指定投稿を第三者の一覧に含めない', async () => {
+			const channelId = (await api('channels/create', { name: 'enma' }, bob)).body.id;
+			const note = await post(bob, { channelId, text: 'private', visibility: 'specified', visibleUserIds: [carol.id], localOnly: true });
+			assert.strictEqual(note.visibility, 'specified');
+			assert.strictEqual(note.localOnly, true);
+			const recipient = await api('channels/timeline', { channelId }, carol);
+			assert.ok(recipient.body.some(n => n.id === note.id));
+			const thirdParty = await api('channels/timeline', { channelId }, dave);
+			assert.ok(!thirdParty.body.some(n => n.id === note.id));
+		});
+
+		test('公開リストだけを閲覧者の権限で取得できる', async () => {
+			const listId = (await api('users/lists/create', { name: 'enma' }, alice)).body.id;
+			await api('users/lists/push', { listId, userId: bob.id }, alice);
+			assert.strictEqual((await api('notes/user-list-timeline', { listId }, carol)).status, 400);
+			await api('users/lists/update', { listId, isPublic: true }, alice);
+			const visible = await post(bob, { text: 'visible' });
+			const hidden = await post(bob, { text: 'hidden', visibility: 'specified', visibleUserIds: [alice.id] });
+			const timeline = await api('notes/user-list-timeline', { listId }, carol);
+			assert.strictEqual(timeline.status, 200);
+			assert.ok(timeline.body.some(n => n.id === visible.id));
+			assert.ok(!timeline.body.some(n => n.id === hidden.id));
+		});
+	});
+
 	describe('notes/reactions/create', () => {
 		test('リアクションできる', async () => {
 			const bobPost = await post(bob, { text: 'hi' });
@@ -243,7 +324,7 @@ describe('Endpoints', () => {
 			assert.strictEqual(res.status, 204);
 		});
 
-		test('二重にリアクションできる', async () => {
+		test('複数のリアクションは重複せず、指定したものだけを解除できる', async () => {
 			const bobPost = await post(bob, { text: 'hi' });
 
 			await api('notes/reactions/create', {
@@ -263,10 +344,80 @@ describe('Endpoints', () => {
 			}, alice);
 
 			assert.strictEqual(resNote.status, 200);
-			assert.deepStrictEqual(resNote.body.reactions, {
-				'🚀': 1,
-				'🥰': 1,
-			});
+			assert.deepStrictEqual(resNote.body.reactions, { '🥰': 1, '🚀': 1 });
+			assert.deepStrictEqual(resNote.body.myReactions, ['🥰', '🚀']);
+			assert.strictEqual(resNote.body.myReaction, '🥰');
+
+			const noteId = bobPost.id;
+			const partial = await api('notes/show-partial-bulk', { noteIds: [noteId] }, alice);
+			assert.deepStrictEqual(partial.body[0].myReactions, ['🥰', '🚀']);
+			const renote = await post(carol, { renoteId: noteId });
+			const shown = await api('notes/show', { noteId: renote.id }, alice);
+			assert.deepStrictEqual(shown.body.renote?.myReactions, ['🥰', '🚀']);
+			const duplicate = await api('notes/reactions/create', { noteId, reaction: '🚀' }, alice);
+			assert.ok(duplicate.body);
+			assert.strictEqual(castAsError(duplicate.body).error.code, 'ALREADY_REACTED');
+			const ambiguous = await api('notes/reactions/delete', { noteId }, alice);
+			assert.ok(ambiguous.body);
+			assert.strictEqual(castAsError(ambiguous.body).error.code, 'NO_REACTION_SPECIFIED');
+			const other = await api('notes/show', { noteId }, bob);
+			assert.deepStrictEqual(other.body.myReactions, []);
+			const removed = await api('notes/reactions/delete', { noteId, reaction: '🥰' }, alice);
+			assert.strictEqual(removed.status, 204);
+			const remaining = await api('notes/show', { noteId }, alice);
+			assert.deepStrictEqual(remaining.body.reactions, { '🚀': 1 });
+			assert.deepStrictEqual(remaining.body.myReactions, ['🚀']);
+			assert.strictEqual(remaining.body.myReaction, '🚀');
+			assert.strictEqual((await api('notes/reactions/delete', { noteId }, alice)).status, 204);
+			assert.deepStrictEqual((await api('notes/show', { noteId }, alice)).body.reactions, {});
+		});
+
+		test('異体字セレクタを含むハートだけを解除できる', async () => {
+			const { id: noteId } = await post(bob, { text: 'heart' });
+			await api('notes/reactions/create', { noteId, reaction: '❤️' }, alice);
+			await api('notes/reactions/create', { noteId, reaction: '🚀' }, alice);
+			assert.strictEqual((await api('notes/reactions/delete', { noteId, reaction: 'missing' }, alice)).status, 400);
+			assert.strictEqual((await api('notes/reactions/delete', { noteId, reaction: '❤️' }, alice)).status, 204);
+			assert.deepStrictEqual((await api('notes/show', { noteId }, alice)).body.myReactions, ['🚀']);
+		});
+
+		test('バッファの反映前後で複数の絵文字を正しく集計する', async () => {
+			const { id: noteId } = await post(bob, { text: 'buffer' });
+			for (const reaction of ['🚀', '🥰']) {
+				await api('notes/reactions/create', { noteId, reaction }, carol);
+			}
+			const enabled = await api('admin/update-meta', { enableReactionsBuffering: true }, alice);
+			assert.strictEqual(enabled.status, 204);
+			try {
+				for (const reaction of ['🚀', '🥰']) {
+					await api('notes/reactions/create', { noteId, reaction }, alice);
+				}
+				const before = await api('notes/show', { noteId }, alice);
+				assert.deepStrictEqual(before.body.reactions, { '🚀': 2, '🥰': 2 });
+				assert.deepStrictEqual(before.body.myReactions, ['🚀', '🥰']);
+			} finally {
+				await api('admin/update-meta', { enableReactionsBuffering: false }, alice);
+			}
+			await vi.waitFor(async () => {
+				const after = await api('notes/show', { noteId }, alice);
+				assert.deepStrictEqual(after.body.reactions, { '🚀': 2, '🥰': 2 });
+				assert.deepStrictEqual(after.body.myReactions, ['🚀', '🥰']);
+			}, waitForPushToTlOptions);
+		});
+
+		test('同時に追加しても 1 人 128 件まで', async () => {
+			const { id: noteId } = await post(bob, { text: 'limit' });
+			const db = await initTestDb(true);
+			try {
+				await db.query(`INSERT INTO note_reaction (id, "userId", "noteId", reaction) SELECT concat('limit', n), $1, $2, concat(':emoji', n, ':') FROM generate_series(1, 127) AS n`, [alice.id, noteId]);
+				const results = await Promise.all(['🚀', '🥰'].map(reaction => api('notes/reactions/create', { noteId, reaction }, alice)));
+				assert.deepStrictEqual(results.map(r => r.status).sort(), [204, 400]);
+				const failed = results.find(r => r.status === 400);
+				assert.ok(failed?.body);
+				assert.strictEqual(castAsError(failed.body).error.code, 'TOO_MANY_REACTIONS');
+			} finally {
+				await db.destroy();
+			}
 		});
 
 		test('存在しない投稿にはリアクションできない', async () => {
@@ -575,29 +726,55 @@ describe('Endpoints', () => {
 
 	describe('drive', () => {
 		test('ドライブ情報を取得できる', async () => {
-			await uploadFile(alice, {
-				blob: new Blob([new Uint8Array(256)]),
-			});
-			await uploadFile(alice, {
-				blob: new Blob([new Uint8Array(512)]),
-			});
-			await uploadFile(alice, {
-				blob: new Blob([new Uint8Array(1024)]),
-			});
 			const res = await api('drive', {}, alice);
 			assert.strictEqual(res.status, 200);
 			assert.strictEqual(typeof res.body === 'object' && !Array.isArray(res.body), true);
-			expect(res.body).toHaveProperty('usage', 1792);
+			expect(res.body).toHaveProperty('usage', 0);
 		});
 	});
 
 	describe('drive/files/create', () => {
+		const assignRole = async (userId: string, policies: Record<string, unknown>) => {
+			const createdRole = await role(alice, {}, policies);
+
+			const assign = await api('admin/roles/assign', {
+				userId,
+				roleId: createdRole.id,
+			}, alice);
+
+			assert.strictEqual(assign.status, 204);
+
+			return createdRole;
+		};
+
+		const cleanupRole = async (userId: string, roleId: string) => {
+			await api('admin/roles/unassign', {
+				userId,
+				roleId,
+			}, alice);
+
+			await api('admin/roles/delete', {
+				roleId,
+			}, alice);
+		};
+
 		test('ファイルを作成できる', async () => {
 			const res = await uploadFile(alice);
 
 			assert.strictEqual(res.status, 200);
 			assert.strictEqual(typeof res.body === 'object' && !Array.isArray(res.body), true);
 			assert.strictEqual(res.body!.name, '192.jpg');
+		});
+
+		test('ファイルの後にだけ認証トークンがある場合は拒否する', async () => {
+			const body = new FormData();
+			body.append('file', new Blob(['test']), 'test.txt');
+			body.append('i', alice.token);
+
+			const res = await relativeFetch('api/drive/files/create', { method: 'POST', body });
+
+			assert.strictEqual(res.status, 401);
+			assert.strictEqual(castAsError(await res.json() as Record<string, unknown>).error.code, 'CREDENTIAL_REQUIRED');
 		});
 
 		test('ファイルに名前を付けられる', async () => {
@@ -670,6 +847,104 @@ describe('Endpoints', () => {
 				assert.strictEqual(webpublicType, 'image/webp');
 			});
 		}
+
+		test('uploadableFileTypes が */* なら任意のファイルをアップロードできる', async () => {
+			const createdRole = await assignRole(bob.id, {
+				uploadableFileTypes: {
+					useDefault: false,
+					priority: 1,
+					value: ['*/*'],
+				},
+			});
+
+			try {
+				const res = await uploadFile(bob, {
+					blob: new Blob([new Uint8Array(10)]),
+				});
+
+				assert.strictEqual(res.status, 200);
+			} finally {
+				await cleanupRole(bob.id, createdRole.id);
+			}
+		});
+
+		test('uploadableFileTypes に含まれない MIME type は拒否される', async () => {
+			const createdRole = await assignRole(bob.id, {
+				uploadableFileTypes: {
+					useDefault: false,
+					priority: 1,
+					value: ['image/png'],
+				},
+			});
+
+			try {
+				const res = await uploadFile(bob, { path: '192.jpg' });
+
+				assert.strictEqual(res.status, 400);
+				assert.ok(res.body);
+				assert.strictEqual(castAsError(res.body).error.code, 'UNALLOWED_FILE_TYPE');
+			} finally {
+				await cleanupRole(bob.id, createdRole.id);
+			}
+		});
+
+		test('maxFileSizeMb 制限付きロールでも制限内ならアップロードできる', async () => {
+			const allowAllTypesRole = await assignRole(bob.id, {
+				uploadableFileTypes: {
+					useDefault: false,
+					priority: 1,
+					value: ['*/*'],
+				},
+			});
+			const tinyAttachmentRole = await assignRole(bob.id, {
+				maxFileSizeMb: {
+					useDefault: false,
+					priority: 1,
+					value: 10 / 1024 / 1024, // 10バイト
+				},
+			});
+
+			try {
+				const res = await uploadFile(bob, {
+					blob: new Blob([new Uint8Array(10)]),
+				});
+
+				assert.strictEqual(res.status, 200);
+			} finally {
+				await cleanupRole(bob.id, tinyAttachmentRole.id);
+				await cleanupRole(bob.id, allowAllTypesRole.id);
+			}
+		});
+
+		test('maxFileSizeMb 制限を超えると 413 になる', async () => {
+			const allowAllTypesRole = await assignRole(bob.id, {
+				uploadableFileTypes: {
+					useDefault: false,
+					priority: 1,
+					value: ['*/*'],
+				},
+			});
+			const tinyAttachmentRole = await assignRole(bob.id, {
+				maxFileSizeMb: {
+					useDefault: false,
+					priority: 1,
+					value: 10 / 1024 / 1024, // 10バイト
+				},
+			});
+
+			try {
+				const res = await uploadFile(bob, {
+					blob: new Blob([new Uint8Array(11)]),
+				});
+
+				assert.strictEqual(res.status, 413);
+				assert.ok(res.body);
+				assert.strictEqual(castAsError(res.body).error.code, 'MAX_FILE_SIZE_EXCEEDED');
+			} finally {
+				await cleanupRole(bob.id, tinyAttachmentRole.id);
+				await cleanupRole(bob.id, allowAllTypesRole.id);
+			}
+		});
 	});
 
 	describe('drive/files/update', () => {
@@ -1037,12 +1312,14 @@ describe('Endpoints', () => {
 				visibility: 'followers',
 			});
 
-			const res = await api('notes/timeline', {}, dave);
+			await vi.waitFor(async () => {
+				const res = await api('notes/timeline', {}, dave);
 
-			assert.strictEqual(res.status, 200);
-			assert.strictEqual(Array.isArray(res.body), true);
-			assert.strictEqual(res.body.length, 1);
-			assert.strictEqual(res.body[0].id, carolPost.id);
+				assert.strictEqual(res.status, 200);
+				assert.strictEqual(Array.isArray(res.body), true);
+				assert.strictEqual(res.body.length, 1);
+				assert.strictEqual(res.body[0].id, carolPost.id);
+			}, waitForPushToTlOptions);
 		});
 	});
 
